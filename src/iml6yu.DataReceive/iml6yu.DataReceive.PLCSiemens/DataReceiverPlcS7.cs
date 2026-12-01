@@ -260,7 +260,7 @@ namespace iml6yu.DataReceive.PLCSiemens
                                              {
                                                  if (dataItem.Value.Value != null)
                                                  {
-                                                     tempDatas.Add(dataItem.Key, new ReceiverTempDataValue(dataItem.Value, timestamp));
+                                                     tempDatas.Add(dataItem.Key, new ReceiverTempDataValue(dataItem.Value.Value, timestamp));
                                                  }
                                              }
                                              await ReceiveDataToMessageChannelAsync(Option.ProductLineName, tempDatas);
