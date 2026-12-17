@@ -9,6 +9,7 @@ using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 
@@ -74,13 +75,68 @@ namespace iml6yu.DataReceive.Core
         /// <item>Value:配置的节点</item>
         /// </list>
         /// </summary>
-        protected Dictionary<string, List<NodeItem>> ConfigNodes { get; set; } = new Dictionary<string, List<NodeItem>>();
+        private volatile Dictionary<string, List<NodeItem>> configNodes = new Dictionary<string, List<NodeItem>>();
+        protected Dictionary<string, List<NodeItem>> ConfigNodes { get => configNodes; set => configNodes = value; }
         /// <summary>
         /// 数据缓存
         /// </summary>
-        protected ConcurrentDictionary<string, CacheDataItem> CacheDataDic { get; set; }
+        private volatile ConcurrentDictionary<string, CacheDataItem> cacheDataDic;
+        protected ConcurrentDictionary<string, CacheDataItem> CacheDataDic { get => cacheDataDic; set => cacheDataDic = value; }
 
         protected Dictionary<string, HashSet<string>> Subscribers { get; set; }
+
+        /// <summary>
+        /// 配置读写锁
+        /// </summary>
+        protected readonly object ConfigLock = new object();
+
+        /// <summary>
+        /// 配置版本号，每次重新加载配置后递增，采集循环据此感知配置变更
+        /// </summary>
+        private int configVersion;
+        protected int ConfigVersion => Volatile.Read(ref configVersion);
+
+        /// <summary>
+        /// 配置变更通知源，每次配置变更时取消旧信号，唤醒正在等待下一个读取周期的采集循环
+        /// </summary>
+        private CancellationTokenSource configChangedCts = new CancellationTokenSource();
+
+        /// <summary>
+        /// 获取当前配置版本及对应的变更信号，供采集循环绑定本次配置
+        /// </summary>
+        protected (int version, CancellationToken configChangedToken) CaptureConfigVersion()
+        {
+            lock (ConfigLock)
+            {
+                return (configVersion, configChangedCts.Token);
+            }
+        }
+
+        protected void BumpConfigVersion()
+        {
+            CancellationTokenSource oldCts;
+            lock (ConfigLock)
+            {
+                oldCts = configChangedCts;
+                configChangedCts = new CancellationTokenSource();
+                configVersion++;
+            }
+            oldCts.Cancel();
+        }
+
+        /// <summary>
+        /// 等待下一个读取周期；若等待期间配置发生变更则提前结束等待，返回后由采集循环自行判断版本是否变化
+        /// </summary>
+        protected async Task DelayUntilNextReadAsync(int milliseconds, CancellationToken configChangedToken)
+        {
+            try
+            {
+                await Task.Delay(milliseconds, configChangedToken);
+            }
+            catch (OperationCanceledException) when (configChangedToken.IsCancellationRequested)
+            {
+            }
+        }
 
         /// <summary>
         /// 消息通道 Key：产线名称ProductLineName，Value：对应的是已给字典 Address --> Values
@@ -208,7 +264,7 @@ namespace iml6yu.DataReceive.Core
         {
             if (nodes == null)
                 return MessageResult.Failed(ResultType.ParameterError, nameof(nodes) + " parameter is null!");
-            lock (ConfigNodes)
+            lock (ConfigLock)
                 try
                 {
                     ConfigNodes = nodes.GroupBy(t => t.GroupName).ToDictionary(t => t.Key, t => t.ToList());
@@ -242,7 +298,10 @@ namespace iml6yu.DataReceive.Core
 
             return await Task.Run(() =>
             {
-                var datas = CacheDataDic.Values.Where(t => t.Data.Value != null).Select(t => t.Data).ToList();
+                var cache = CacheDataDic;
+                if (cache == null)
+                    return CollectionResult<DataReceiveContractItem>.Failed(ResultType.NotFind, "CacheDataDic is not init");
+                var datas = cache.Values.Where(t => t.Data.Value != null).Select(t => t.Data).ToList();
                 if (!datas.Any())
                     CollectionResult<DataReceiveContractItem>.Failed(ResultType.NotFind, "not datas");
 
@@ -254,13 +313,14 @@ namespace iml6yu.DataReceive.Core
         {
             return await Task.Run(() =>
               {
-                  if (CacheDataDic == null)
+                  var cache = CacheDataDic;
+                  if (cache == null)
                       return DataResult<DataReceiveContractItem>.Failed(ResultType.NotFind, "CacheDataDic is not init");
 
-                  if (!CacheDataDic.ContainsKey(address))
+                  if (!cache.ContainsKey(address))
                       return DataResult<DataReceiveContractItem>.Failed(ResultType.NotFind, $"{address} not exist");
 
-                  if (CacheDataDic.TryGetValue(address, out CacheDataItem v) && v.Data.Value != null)
+                  if (cache.TryGetValue(address, out CacheDataItem v) && v.Data.Value != null)
                   {
                       return DataResult<DataReceiveContractItem>.Success(v.Data);
                   }
@@ -275,7 +335,10 @@ namespace iml6yu.DataReceive.Core
 
             return await Task.Run(() =>
             {
-                var datas = CacheDataDic.Values.Where(t => t.Data.Value != null && addressArray.Any(a => a == t.Data.Address)).Select(t => t.Data).ToList();
+                var cache = CacheDataDic;
+                if (cache == null)
+                    return CollectionResult<DataReceiveContractItem>.Failed(ResultType.NotFind, "CacheDataDic is not init");
+                var datas = cache.Values.Where(t => t.Data.Value != null && addressArray.Any(a => a == t.Data.Address)).Select(t => t.Data).ToList();
                 if (!datas.Any())
                     CollectionResult<DataReceiveContractItem>.Failed(ResultType.NotFind, "not datas");
 
@@ -454,17 +517,20 @@ namespace iml6yu.DataReceive.Core
             if (datas.Value == null || datas.Value.Count == 0)
                 return null;
             long now = GetTimestamp();
+            var cache = CacheDataDic;
+            if (cache == null)
+                return null;
             DataReceiveContract data = new DataReceiveContract(now) { Key = datas.Key };
 
             foreach (var key in datas.Value.Keys)
             {
-                if (!CacheDataDic.ContainsKey(key))
+                if (!cache.ContainsKey(key))
                     continue;
-                if (CacheDataDic[key].Data.Value == null)
+                if (cache[key].Data.Value == null)
                     continue;
-                if (!VerifyValue(datas.Value[key].Value, CacheDataDic[key].Data.ValueType, out object v))
+                if (!VerifyValue(datas.Value[key].Value, cache[key].Data.ValueType, out object v))
                 {
-                    Logger.LogWarning($"{key}上报的数据类型是{datas.Value[key].Value.GetType()}与配置的类型{CacheDataDic[key].Data.ValueType}不一致，数据已丢弃！");
+                    Logger.LogWarning($"{key}上报的数据类型是{datas.Value[key].Value.GetType()}与配置的类型{cache[key].Data.ValueType}不一致，数据已丢弃！");
                     continue;
                 }
                 data.Datas.Add(new DataReceiveContractItem()
@@ -472,7 +538,7 @@ namespace iml6yu.DataReceive.Core
                     Address = key,
                     Value = v,
                     Timestamp = now,
-                    ValueType = CacheDataDic[key].Data.ValueType
+                    ValueType = cache[key].Data.ValueType
                 });
             }
             return data;
@@ -495,29 +561,32 @@ namespace iml6yu.DataReceive.Core
         protected virtual DataReceiveContract UpdateCatch(KeyValuePair<string, Dictionary<string, ReceiverTempDataValue>> datas)
         {
             long now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+            var cache = CacheDataDic;
             DataReceiveContract data = new DataReceiveContract(now) { Key = datas.Key };
+            if (cache == null)
+                return data;
             foreach (var key in datas.Value.Keys)
             {
-                if (!CacheDataDic.ContainsKey(key))
+                if (!cache.ContainsKey(key))
                     continue;
 
                 if (datas.Value[key].Value == null)
                     continue;
 
-                if (CacheDataDic[key].Data.Value != null && CacheDataDic[key].Data.Value.Equals(datas.Value[key].Value))
+                if (cache[key].Data.Value != null && cache[key].Data.Value.Equals(datas.Value[key].Value))
                     continue;
 
-                if (!VerifyValue(datas.Value[key].Value, CacheDataDic[key].Data.ValueType, out object v))
+                if (!VerifyValue(datas.Value[key].Value, cache[key].Data.ValueType, out object v))
                 {
-                    Logger.LogWarning($"{key}上报的数据类型是{datas.Value[key].Value.GetType()}与配置的类型{CacheDataDic[key].Data.ValueType}不一致，数据已丢弃！");
+                    Logger.LogWarning($"{key}上报的数据类型是{datas.Value[key].Value.GetType()}与配置的类型{cache[key].Data.ValueType}不一致，数据已丢弃！");
                     continue;
                 }
 
-                CacheDataDic[key].Data.Value = v;
-                CacheDataDic[key].Data.Timestamp = datas.Value[key].Timestamp;
-                CacheDataDic[key].Timestamp = now;
+                cache[key].Data.Value = v;
+                cache[key].Data.Timestamp = datas.Value[key].Timestamp;
+                cache[key].Timestamp = now;
 #warning 这里有可能会发生当数据多线程时的变动
-                data.Datas.Add(CacheDataDic[key].Data);
+                data.Datas.Add(cache[key].Data);
             }
             return data;
         }

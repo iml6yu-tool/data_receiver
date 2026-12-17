@@ -81,16 +81,29 @@ namespace iml6yu.DataReceive.ModbusMasterRTU
             //此方法中的两次释放CPU是必要的释放，避免方法执行时间过长导致CPU占用。
             return Task.Run(async() =>
             {
-                //取时间间隔最小且不为0的间隔（串口通信无法按照每一组进行间隔等待，因为串口不能多线程并发读取）
-                var delayTime = TimeSpan.FromMilliseconds(readNodes.Values.SelectMany(t => t.Keys).Where(t => t > 0).DefaultIfEmpty(500).Min(t => t));
+                int version = -1;
+                int delayMilliseconds = 500;
                 while (!token.IsCancellationRequested)
                 {
+                    var (currentVersion, configToken) = CaptureConfigVersion();
+                    var snapshot = readNodes;
+                    if (snapshot == null)
+                    {
+                        await Task.Delay(500);
+                        continue;
+                    }
+                    if (currentVersion != version)
+                    {
+                        version = currentVersion;
+                        //取时间间隔最小且不为0的间隔（串口通信无法按照每一组进行间隔等待，因为串口不能多线程并发读取）
+                        delayMilliseconds = snapshot.Values.SelectMany(t => t.Keys).Where(t => t > 0).DefaultIfEmpty(500).Min(t => t);
+                    }
                     try
                     {
                         if (VerifyConnect())
                         {
                             //按照分组循环
-                            foreach (var readNode in readNodes)
+                            foreach (var readNode in snapshot)
                             {
                                 //按照间隔进行循环
                                 foreach (var item in readNode.Value)
@@ -119,10 +132,9 @@ namespace iml6yu.DataReceive.ModbusMasterRTU
                     }
                     finally
                     {
-                        //延迟等待
-                        await Task.Delay(delayTime);
+                        //延迟等待，配置变更时提前结束
+                        await DelayUntilNextReadAsync(delayMilliseconds, configToken);
                     }
-
                 }
             }, token);
         }

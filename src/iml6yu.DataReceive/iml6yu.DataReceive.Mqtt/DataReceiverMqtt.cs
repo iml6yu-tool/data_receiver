@@ -25,7 +25,7 @@ namespace iml6yu.DataReceive.Mqtt
         /// <item>Value:(GroupName,Address)</item>
         /// </list>
         /// </summary>
-        protected Dictionary<string, (string, string)> AddressRefGroupName = new Dictionary<string, (string, string)>();
+        protected volatile Dictionary<string, (string, string)> AddressRefGroupName = new Dictionary<string, (string, string)>();
 
         /// <summary>
         /// 将接收到的json字符串转成 字典形式
@@ -50,28 +50,34 @@ namespace iml6yu.DataReceive.Mqtt
 
         public override MessageResult LoadConfig(List<NodeItem> nodes)
         {
-            var r = base.LoadConfig(nodes);
-            if (!r.State)
-                Logger.LogError(r.Message);
-
-            if (ConfigNodes == null)
-                return MessageResult.Failed(ResultType.ParameterError, "", new ArgumentNullException(nameof(ConfigNodes)));
-
-            try
+            lock (ConfigLock)
             {
-                foreach (var key in ConfigNodes.Keys)
+                var r = base.LoadConfig(nodes);
+                if (!r.State)
+                    Logger.LogError(r.Message);
+
+                if (ConfigNodes == null)
+                    return MessageResult.Failed(ResultType.ParameterError, "", new ArgumentNullException(nameof(ConfigNodes)));
+
+                try
                 {
-                    foreach (var item in ConfigNodes[key])
+                    var addressRefGroupName = new Dictionary<string, (string, string)>();
+                    foreach (var key in ConfigNodes.Keys)
                     {
-                        if (AddressRefGroupName.ContainsKey(item.FullAddress)) continue;
-                        AddressRefGroupName.Add(item.FullAddress, (key, item.Address));
+                        foreach (var item in ConfigNodes[key])
+                        {
+                            if (addressRefGroupName.ContainsKey(item.FullAddress)) continue;
+                            addressRefGroupName.Add(item.FullAddress, (key, item.Address));
+                        }
                     }
+                    AddressRefGroupName = addressRefGroupName;
+                    BumpConfigVersion();
+                    return MessageResult.Success();
                 }
-                return MessageResult.Success();
-            }
-            catch (Exception ex)
-            {
-                return MessageResult.Failed(ResultType.ParameterError, ex.Message, ex);
+                catch (Exception ex)
+                {
+                    return MessageResult.Failed(ResultType.ParameterError, ex.Message, ex);
+                }
             }
         }
 
@@ -202,16 +208,17 @@ namespace iml6yu.DataReceive.Mqtt
                       if (dic == null || dic.Count == 0)
                           return new Dictionary<string, Dictionary<string, ReceiverTempDataValue>>();
 
-                      if (AddressRefGroupName.Count == 0)
+                      var addressRefGroupName = AddressRefGroupName;
+                      if (addressRefGroupName.Count == 0)
                           return new Dictionary<string, Dictionary<string, ReceiverTempDataValue>>() { { Option.ProductLineName, dic } };
 
                       var result = new Dictionary<string, Dictionary<string, ReceiverTempDataValue>>();
                       foreach (var address in dic.Keys)
                       {
-                          if (!AddressRefGroupName.ContainsKey(address)) continue;
-                          if (!result.ContainsKey(AddressRefGroupName[address].Item1))
-                              result.Add(AddressRefGroupName[address].Item1, new Dictionary<string, ReceiverTempDataValue>());
-                          result[AddressRefGroupName[address].Item1].Add(AddressRefGroupName[address].Item2, dic[address]);
+                          if (!addressRefGroupName.ContainsKey(address)) continue;
+                          if (!result.ContainsKey(addressRefGroupName[address].Item1))
+                              result.Add(addressRefGroupName[address].Item1, new Dictionary<string, ReceiverTempDataValue>());
+                          result[addressRefGroupName[address].Item1].Add(addressRefGroupName[address].Item2, dic[address]);
                       }
                       return result;
                   }

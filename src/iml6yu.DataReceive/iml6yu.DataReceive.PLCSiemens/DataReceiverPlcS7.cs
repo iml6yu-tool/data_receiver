@@ -26,7 +26,7 @@ namespace iml6yu.DataReceive.PLCSiemens
         ///</list>
         ///</list>  
         /// </summary>
-        private Dictionary<string, Dictionary<int, Dictionary<string, DataItem>>> readNodes;
+        private volatile Dictionary<string, Dictionary<int, Dictionary<string, DataItem>>> readNodes;
 
         public override bool IsConnected => Client != null && Client.IsConnected;
         public DataReceiverPlcS7(DataReceiverPlcS7Option option, ILogger logger, bool isAutoLoadNodeConfig = false, List<NodeItem> nodes = null) : base(option, logger, isAutoLoadNodeConfig, nodes)
@@ -34,21 +34,25 @@ namespace iml6yu.DataReceive.PLCSiemens
         }
         public override MessageResult LoadConfig(List<NodeItem> nodes)
         {
-            var r = base.LoadConfig(nodes);
-            if (!r.State)
-                return r;
+            lock (ConfigLock)
+            {
+                var r = base.LoadConfig(nodes);
+                if (!r.State)
+                    return r;
 
-            if (ConfigNodes == null)
-                return MessageResult.Failed(ResultType.ParameterError, "", new ArgumentNullException(nameof(ConfigNodes)));
-            try
-            {
-                readNodes = ConvertConfigNodeToS7ReadConfig(ConfigNodes);
-                return MessageResult.Success();
-            }
-            catch (Exception ex)
-            {
-                Logger.LogError($"数据转S7读取格式发生异常！{ex.Message}");
-                return MessageResult.Failed(ResultType.ParameterError, ex.Message, ex);
+                if (ConfigNodes == null)
+                    return MessageResult.Failed(ResultType.ParameterError, "", new ArgumentNullException(nameof(ConfigNodes)));
+                try
+                {
+                    readNodes = ConvertConfigNodeToS7ReadConfig(ConfigNodes);
+                    BumpConfigVersion();
+                    return MessageResult.Success();
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogError($"数据转S7读取格式发生异常！{ex.Message}");
+                    return MessageResult.Failed(ResultType.ParameterError, ex.Message, ex);
+                }
             }
         }
 
@@ -233,52 +237,69 @@ namespace iml6yu.DataReceive.PLCSiemens
         {
             return Task.Run(async () =>
             {   //读取数据
-                await Parallel.ForEachAsync(readNodes, async (readNode, groupToken) =>
-                   {
-                       await Parallel.ForEachAsync(readNode.Value, async (item, intervalToken) =>
-                         {
-                             var readDataItems = item.Value.Values.ToList();
-                             while (!tokenSource.IsCancellationRequested)
-                             {
-                                 try
+                while (!tokenSource.IsCancellationRequested)
+                {
+                    var (version, configToken) = CaptureConfigVersion();
+                    var snapshot = readNodes;
+                    if (snapshot == null)
+                    {
+                        await Task.Delay(500);
+                        continue;
+                    }
+                    try
+                    {
+                        await Parallel.ForEachAsync(snapshot, async (readNode, groupToken) =>
+                           {
+                               await Parallel.ForEachAsync(readNode.Value, async (item, intervalToken) =>
                                  {
-                                     if (VerifyConnect())
+                                     var readDataItems = item.Value.Values.ToList();
+                                     while (!tokenSource.IsCancellationRequested && version == ConfigVersion)
                                      {
-                                         //这个方法就是将读取到的数据写入到readDataItems中,所以在读取之前将值设置成null，避免数据污染；
-                                         readDataItems.ForEach(t => t.Value = null); 
-                                         _ = Client.ReadMultipleVarsAsync(readDataItems).ContinueWith(async t =>
+                                         try
                                          {
-                                             if (t.IsFaulted)
+                                             if (VerifyConnect())
                                              {
-                                                 Logger.LogError($"{Option.ReceiverName}({Option.OriginHost}:{Option.OriginPort}) read data error. {t.Exception?.Message}");
-                                                 return;
-                                             }
-                                             //获取当前时间戳
-                                             var timestamp = DateTimeOffset.Now.ToUnixTimeMilliseconds();
-                                             Dictionary<string, ReceiverTempDataValue> tempDatas = new Dictionary<string, ReceiverTempDataValue>();
-                                             foreach (var dataItem in item.Value)
-                                             {
-                                                 if (dataItem.Value.Value != null)
+                                                 //这个方法就是将读取到的数据写入到readDataItems中,所以在读取之前将值设置成null，避免数据污染；
+                                                 readDataItems.ForEach(t => t.Value = null); 
+                                                 _ = Client.ReadMultipleVarsAsync(readDataItems).ContinueWith(async t =>
                                                  {
-                                                     tempDatas.Add(dataItem.Key, new ReceiverTempDataValue(dataItem.Value.Value, timestamp));
-                                                 }
+                                                     if (t.IsFaulted)
+                                                     {
+                                                         Logger.LogError($"{Option.ReceiverName}({Option.OriginHost}:{Option.OriginPort}) read data error. {t.Exception?.Message}");
+                                                         return;
+                                                     }
+                                                     //获取当前时间戳
+                                                     var timestamp = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+                                                     Dictionary<string, ReceiverTempDataValue> tempDatas = new Dictionary<string, ReceiverTempDataValue>();
+                                                     foreach (var dataItem in item.Value)
+                                                     {
+                                                         if (dataItem.Value.Value != null)
+                                                         {
+                                                             tempDatas.Add(dataItem.Key, new ReceiverTempDataValue(dataItem.Value.Value, timestamp));
+                                                         }
+                                                     }
+                                                     await ReceiveDataToMessageChannelAsync(Option.ProductLineName, tempDatas);
+                                                 });
                                              }
-                                             await ReceiveDataToMessageChannelAsync(Option.ProductLineName, tempDatas);
-                                         });
+                                         }
+                                         catch (Exception ex)
+                                         {
+                                             Logger.LogError($"{Option.ReceiverName}({Option.OriginHost}:{Option.OriginPort}) read data exception. {ex.Message}");
+                                         }
+                                         await DelayUntilNextReadAsync(item.Key == 0 ? 500 : item.Key, configToken);
                                      }
-                                 }
-                                 catch (Exception ex)
-                                 {
-                                     Logger.LogError($"{Option.ReceiverName}({Option.OriginHost}:{Option.OriginPort}) read data exception. {ex.Message}");
-                                 }
-                                 finally
-                                 {
-                                     await Task.Delay(item.Key == 0 ? 500 : item.Key);
-                                 }
-                             }
-                         });
+                                 });
 
-                   });
+                           });
+                    }
+                    catch (OperationCanceledException) when (tokenSource.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    //无有效采集点位时避免空转；配置变更时会被提前唤醒
+                    if (!tokenSource.IsCancellationRequested && version == ConfigVersion)
+                        await DelayUntilNextReadAsync(500, configToken);
+                }
             }, tokenSource);
 
         }

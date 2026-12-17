@@ -15,28 +15,32 @@ namespace iml6yu.DataReceive.OPCUA
         /// <summary>
         /// 按照GroupName，Interval进行分组
         /// </summary>
-        protected Dictionary<string, Dictionary<int, (List<NodeItem>, NodeId[])>> readNodes;
+        protected volatile Dictionary<string, Dictionary<int, (List<NodeItem>, NodeId[])>> readNodes;
         public override bool IsConnected => Client?.Connected ?? false;
         public DataReceiverOPCUA(DataReceiverOPCUAOption option, ILogger logger, bool isAutoLoadNodeConfig = false, List<NodeItem> nodes = null) : base(option, logger, isAutoLoadNodeConfig, nodes)
         {
         }
         public override MessageResult LoadConfig(List<NodeItem> nodes)
         {
-            var r = base.LoadConfig(nodes);
-            if (!r.State)
-                return r;
+            lock (ConfigLock)
+            {
+                var r = base.LoadConfig(nodes);
+                if (!r.State)
+                    return r;
 
-            if (ConfigNodes == null)
-                return MessageResult.Failed(ResultType.ParameterError, "", new ArgumentNullException(nameof(ConfigNodes)));
-            try
-            {
-                readNodes = nodes.GroupBy(t => t.GroupName ?? "default").ToDictionary(t => t.Key, t => t.GroupBy(x => x.Interval).ToDictionary(x => x.Key, x => (x.ToList(), x.Select(n => new NodeId(n.FullAddress)).ToArray())));
-                return MessageResult.Success();
-            }
-            catch (Exception ex)
-            {
-                Logger.LogError(ex, ex.Message);
-                return MessageResult.Failed(ResultType.ParameterError, ex.Message, ex);
+                if (ConfigNodes == null)
+                    return MessageResult.Failed(ResultType.ParameterError, "", new ArgumentNullException(nameof(ConfigNodes)));
+                try
+                {
+                    readNodes = nodes.GroupBy(t => t.GroupName ?? "default").ToDictionary(t => t.Key, t => t.GroupBy(x => x.Interval).ToDictionary(x => x.Key, x => (x.ToList(), x.Select(n => new NodeId(n.FullAddress)).ToArray())));
+                    BumpConfigVersion();
+                    return MessageResult.Success();
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogError(ex, ex.Message);
+                    return MessageResult.Failed(ResultType.ParameterError, ex.Message, ex);
+                }
             }
         }
         public override async Task<MessageResult> ConnectAsync()
@@ -229,51 +233,70 @@ namespace iml6yu.DataReceive.OPCUA
 
         protected override Task WhileDoAsync(CancellationToken token)
         {
-            return Task.Run(() =>
+            return Task.Run(async () =>
             {
-                //按组分
-                Parallel.ForEachAsync(readNodes.Values, (item, groupToken) =>
+                while (!token.IsCancellationRequested)
                 {
-                    //按时间间隔分
-                    Parallel.ForEachAsync(item, async (kv, intervalToken) =>
+                    var (version, configToken) = CaptureConfigVersion();
+                    var snapshot = readNodes;
+                    if (snapshot == null)
                     {
-                        while (!token.IsCancellationRequested)
+                        await Task.Delay(500);
+                        continue;
+                    }
+                    try
+                    {
+                        //按组分
+                        await Parallel.ForEachAsync(snapshot.Values, async (item, groupToken) =>
                         {
-                            try
+                            //按时间间隔分
+                            await Parallel.ForEachAsync(item, async (kv, intervalToken) =>
                             {
-                                if (VerifyConnect())
+                                while (!token.IsCancellationRequested && version == ConfigVersion)
                                 {
-                                    Dictionary<string, ReceiverTempDataValue> tempDatas = new Dictionary<string, ReceiverTempDataValue>();
-                                    var values = await Client.ReadNodesAsync(kv.Value.Item2.ToArray());
-                                    if (values == null)
-                                        Logger.LogWarning($"{Option.ReceiverName}({Option.OriginHost})读取数据为空");
-                                    else if (values.Count != kv.Value.Item1.Count)
-                                        Logger.LogWarning($"{Option.ReceiverName}({Option.OriginHost})读取数据结果{values.Count}条，预期是{kv.Value.Item1.Count}条，摒弃不匹配的结果！");
-                                    else
+                                    try
                                     {
-                                        var ts = GetTimestamp();
-                                        for (var i = 0; i < values.Count; i++)
+                                        if (VerifyConnect())
                                         {
-                                            tempDatas.Add(kv.Value.Item1[i].Address, new ReceiverTempDataValue(values[i].Value, ts));
+                                            Dictionary<string, ReceiverTempDataValue> tempDatas = new Dictionary<string, ReceiverTempDataValue>();
+                                            var values = await Client.ReadNodesAsync(kv.Value.Item2.ToArray());
+                                            if (values == null)
+                                                Logger.LogWarning($"{Option.ReceiverName}({Option.OriginHost})读取数据为空");
+                                            else if (values.Count != kv.Value.Item1.Count)
+                                                Logger.LogWarning($"{Option.ReceiverName}({Option.OriginHost})读取数据结果{values.Count}条，预期是{kv.Value.Item1.Count}条，摒弃不匹配的结果！");
+                                            else
+                                            {
+                                                var ts = GetTimestamp();
+                                                for (var i = 0; i < values.Count; i++)
+                                                {
+                                                    tempDatas.Add(kv.Value.Item1[i].Address, new ReceiverTempDataValue(values[i].Value, ts));
+                                                }
+                                                await ReceiveDataToMessageChannelAsync(Option.ProductLineName, tempDatas);
+                                            }
                                         }
-                                        await ReceiveDataToMessageChannelAsync(Option.ProductLineName, tempDatas);
+                                        if (token.IsCancellationRequested)
+                                            return;
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        Logger.LogError(ex, $"{Option.ReceiverName}({Option.OriginHost}) OPCUA  读取错误 Read Error:{ex.Message}");
+                                    }
+                                    finally
+                                    {
+                                        await DelayUntilNextReadAsync(kv.Key == 0 ? 500 : kv.Key, configToken);
                                     }
                                 }
-                                if (token.IsCancellationRequested)
-                                    return;
-                            }
-                            catch (Exception ex)
-                            {
-                                Logger.LogError(ex, $"{Option.ReceiverName}({Option.OriginHost}) OPCUA  读取错误 Read Error:{ex.Message}");
-                            }
-                            finally
-                            {
-                                await Task.Delay(kv.Key == 0 ? 500 : kv.Key);
-                            } 
-                        }
-                    });
-                    return ValueTask.CompletedTask;
-                });
+                            });
+                        });
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    //无有效采集点位时避免空转；配置变更时会被提前唤醒
+                    if (!token.IsCancellationRequested && version == ConfigVersion)
+                        await DelayUntilNextReadAsync(500, configToken);
+                }
             }, token);
         }
 

@@ -78,39 +78,59 @@ namespace iml6yu.DataReceive.ModbusMasterTCP
 
             return Task.Run(async () =>
             {
-                //按照分组进行多线程并行
-                await Parallel.ForEachAsync(readNodes, async (readNode, groupToken) =>
-                  {
-                      await Parallel.ForEachAsync(readNode.Value, async (item, intervalToken) =>
-                           {
-                           while (!token.IsCancellationRequested)
-                           {
-                               try
-                               {
-                                   if (VerifyConnect())
+                while (!token.IsCancellationRequested)
+                {
+                    var (version, configToken) = CaptureConfigVersion();
+                    var snapshot = readNodes;
+                    if (snapshot == null)
+                    {
+                        await Task.Delay(500);
+                        continue;
+                    }
+                    try
+                    {
+                        //按照分组进行多线程并行
+                        await Parallel.ForEachAsync(snapshot, async (readNode, groupToken) =>
+                          {
+                              await Parallel.ForEachAsync(readNode.Value, async (item, intervalToken) =>
                                    {
-                                       Dictionary<string, ReceiverTempDataValue> tempDatas = new Dictionary<string, ReceiverTempDataValue>();
-
-                                       foreach (var readConfig in item.Value)
+                                       while (!token.IsCancellationRequested && version == ConfigVersion)
                                        {
-                                           foreach (var node in readConfig.ReadItems)
+                                           try
                                            {
-                                               tempDatas = ReadModbusNodeItem(readConfig, node, tempDatas);
+                                               if (VerifyConnect())
+                                               {
+                                                   Dictionary<string, ReceiverTempDataValue> tempDatas = new Dictionary<string, ReceiverTempDataValue>();
+
+                                                   foreach (var readConfig in item.Value)
+                                                   {
+                                                       foreach (var node in readConfig.ReadItems)
+                                                       {
+                                                           tempDatas = ReadModbusNodeItem(readConfig, node, tempDatas);
+                                                       }
+                                                   }
+                                                   await ReceiveDataToMessageChannelAsync(Option.ProductLineName, tempDatas);
+                                               }
+                                               await DelayUntilNextReadAsync(item.Key == 0 ? 500 : item.Key, configToken);
+                                           }
+                                           catch (Exception ex)
+                                           {
+                                               Logger.LogError(ex, "ModbusTCP Read Error:{0}", ex.Message);
+                                               await DelayUntilNextReadAsync(item.Key == 0 ? 500 : item.Key, configToken);
                                            }
                                        }
-                                       await ReceiveDataToMessageChannelAsync(Option.ProductLineName, tempDatas);
-                                   }
-                                   await Task.Delay(item.Key == 0 ? 500 : item.Key);
-                               }
-                               catch (Exception ex)
-                               {
-                                   Logger.LogError(ex, "ModbusTCP Read Error:{0}", ex.Message);
-                                   await Task.Delay(item.Key == 0 ? 500 : item.Key);
-                               }
-                           }
-                       });
+                                   });
 
-                  });
+                          });
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    //无有效采集点位时避免空转；配置变更时会被提前唤醒
+                    if (!token.IsCancellationRequested && version == ConfigVersion)
+                        await DelayUntilNextReadAsync(500, configToken);
+                }
             }, token);
         }
     }

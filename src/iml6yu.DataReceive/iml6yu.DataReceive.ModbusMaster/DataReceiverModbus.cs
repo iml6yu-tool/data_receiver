@@ -27,7 +27,7 @@ namespace iml6yu.DataReceive.ModbusMaster
         ///</list>
         ///</list>  
         /// </summary>
-        protected Dictionary<string, Dictionary<int, List<ModbusReadConfig>>> readNodes;
+        protected volatile Dictionary<string, Dictionary<int, List<ModbusReadConfig>>> readNodes;
 
         protected ModbusFactory factory;
 
@@ -37,20 +37,24 @@ namespace iml6yu.DataReceive.ModbusMaster
 
         public override MessageResult LoadConfig(List<NodeItem> nodes)
         {
-            var r = base.LoadConfig(nodes);
-            if (!r.State)
-                return r;
+            lock (ConfigLock)
+            {
+                var r = base.LoadConfig(nodes);
+                if (!r.State)
+                    return r;
 
-            if (ConfigNodes == null)
-                return MessageResult.Failed(ResultType.ParameterError, "", new ArgumentNullException(nameof(ConfigNodes)));
-            try
-            {
-                readNodes = ConvertConfigNodeToModbusReadConfig(ConfigNodes);
-                return MessageResult.Success();
-            }
-            catch (Exception ex)
-            {
-                return MessageResult.Failed(ResultType.ParameterError, ex.Message, ex);
+                if (ConfigNodes == null)
+                    return MessageResult.Failed(ResultType.ParameterError, "", new ArgumentNullException(nameof(ConfigNodes)));
+                try
+                {
+                    readNodes = ConvertConfigNodeToModbusReadConfig(ConfigNodes);
+                    BumpConfigVersion();
+                    return MessageResult.Success();
+                }
+                catch (Exception ex)
+                {
+                    return MessageResult.Failed(ResultType.ParameterError, ex.Message, ex);
+                }
             }
         }
 

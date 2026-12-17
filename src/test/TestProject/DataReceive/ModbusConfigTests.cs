@@ -3,9 +3,13 @@ using iml6yu.DataReceive.Core.Configs;
 using iml6yu.DataReceive.Core.Models;
 using iml6yu.DataReceive.ModbusMaster;
 using iml6yu.DataReceive.ModbusMaster.Configs;
+using iml6yu.DataReceive.ModbusMasterTCP;
+using iml6yu.DataReceive.ModbusMasterTCP.Configs;
 using iml6yu.Result;
 using Microsoft.Extensions.Logging.Abstractions;
 using NModbus;
+using System.Diagnostics;
+using System.Reflection;
 
 namespace TestProject.DataReceive;
 
@@ -169,6 +173,84 @@ public class ModbusConfigTests
         Assert.AreEqual(2, grouped["g1"].Count);
         Assert.AreEqual(2, grouped["g1"][1000].Single().ReadItems.Single().ReadNodes.Count);
         Assert.AreEqual(1, grouped["g1"][2000].Single().ReadItems.Count);
+    }
+
+    [TestMethod]
+    public async Task LoadConfig_RuntimeReload_ShouldSwitchCollectingNodes()
+    {
+        var receiver = new HotReloadTcpReceiver();
+        using var cts = new CancellationTokenSource();
+        try
+        {
+            Assert.IsTrue(receiver.LoadConfig(new List<NodeItem>
+            {
+                new() { FullAddress = "1.HoldingRegisters.100", Address = "old", GroupName = "g1", Interval = 10000, ValueType = TypeCode.UInt16 }
+            }).State);
+
+            _ = receiver.StartWorkAsync(cts.Token);
+
+            Assert.IsTrue(await WaitUntilAsync(async () => (await receiver.ReadAsync("old")).State), "首次配置的点位未开始采集");
+
+            Assert.IsTrue(receiver.LoadConfig(new List<NodeItem>
+            {
+                new() { FullAddress = "1.HoldingRegisters.200", Address = "new", GroupName = "g2", Interval = 50, ValueType = TypeCode.UInt16 }
+            }).State);
+
+            Assert.IsTrue(await WaitUntilAsync(async () => (await receiver.ReadAsync("new")).State), "运行中重新加载配置后，新点位未生效");
+            Assert.IsFalse((await receiver.ReadAsync("old")).State, "重载配置后旧点位缓存未被重置");
+        }
+        finally
+        {
+            cts.Cancel();
+            await Task.Delay(100);
+            receiver.Dispose();
+        }
+    }
+
+    private static async Task<bool> WaitUntilAsync(Func<Task<bool>> condition, int timeoutMilliseconds = 3000)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMilliseconds)
+        {
+            if (await condition())
+                return true;
+            await Task.Delay(30);
+        }
+        return false;
+    }
+
+    private sealed class HotReloadTcpReceiver : DataReceiverModbusTCP
+    {
+        public HotReloadTcpReceiver()
+            : base(new DataReceiverModbusTCPOption { ReceiverName = "hot-reload-tcp", ProductLineName = "line" }, NullLogger.Instance)
+        {
+        }
+
+        public override bool IsConnected => true;
+
+        public override Task<MessageResult> ConnectAsync() => Task.FromResult(MessageResult.Success());
+
+        public override Task<MessageResult> DisConnectAsync() => Task.FromResult(MessageResult.Success());
+
+        protected override IModbusMaster CreateClient(DataReceiverModbusTCPOption option)
+        {
+            var master = DispatchProxy.Create<IModbusMaster, FakeModbusMasterProxy>();
+            Client = master;
+            return master;
+        }
+    }
+
+    private class FakeModbusMasterProxy : DispatchProxy
+    {
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod?.Name == "ReadHoldingRegisters" && args is { Length: 3 })
+            {
+                var count = (ushort)args[2]!;
+                return Enumerable.Repeat((ushort)1, count).ToArray();
+            }
+            return null;
+        }
     }
 
     private sealed class ModbusReceiverFake : DataReceiverModbus<DataReceiverModbusOption>
