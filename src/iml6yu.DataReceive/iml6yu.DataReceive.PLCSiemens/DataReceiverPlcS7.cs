@@ -64,7 +64,7 @@ namespace iml6yu.DataReceive.PLCSiemens
             {
                 if (Client != null)
                     await DisConnectAsync();
-                CreateClient(Option);
+                Client = CreateClient(Option);
                 await Client.OpenAsync();
                 OnConnectionEvent(this.Option, new ConnectArgs(true));
                 return MessageResult.Success();
@@ -224,13 +224,13 @@ namespace iml6yu.DataReceive.PLCSiemens
         {
             if (IsConnected)
                 return Client;
-            Client = new Plc(
+            return
+            new Plc(
                 (S7.Net.CpuType)option.CpuType,
                 option.OriginHost,
                 option.OriginPort ?? 102,
                 (short)option.Rack,
                (short)option.Slot);
-            return Client;
         }
 
         protected override Task WhileDoAsync(CancellationToken tokenSource)
@@ -260,25 +260,28 @@ namespace iml6yu.DataReceive.PLCSiemens
                                              if (VerifyConnect())
                                              {
                                                  //这个方法就是将读取到的数据写入到readDataItems中,所以在读取之前将值设置成null，避免数据污染；
-                                                 readDataItems.ForEach(t => t.Value = null); 
+                                                 readDataItems.ForEach(t => t.Value = null);
                                                  _ = Client.ReadMultipleVarsAsync(readDataItems).ContinueWith(async t =>
                                                  {
                                                      if (t.IsFaulted)
                                                      {
                                                          Logger.LogError($"{Option.ReceiverName}({Option.OriginHost}:{Option.OriginPort}) read data error. {t.Exception?.Message}");
-                                                         return;
                                                      }
-                                                     //获取当前时间戳
-                                                     var timestamp = DateTimeOffset.Now.ToUnixTimeMilliseconds();
-                                                     Dictionary<string, ReceiverTempDataValue> tempDatas = new Dictionary<string, ReceiverTempDataValue>();
-                                                     foreach (var dataItem in item.Value)
+                                                     else
                                                      {
-                                                         if (dataItem.Value.Value != null)
+                                                         Logger.LogDebug($"{Option.ReceiverName}({Option.OriginHost}:{Option.OriginPort}) read data success."); 
+                                                         //获取当前时间戳
+                                                         var timestamp = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+                                                         Dictionary<string, ReceiverTempDataValue> tempDatas = new Dictionary<string, ReceiverTempDataValue>();
+                                                         foreach (var dataItem in item.Value)
                                                          {
-                                                             tempDatas.Add(dataItem.Key, new ReceiverTempDataValue(dataItem.Value.Value, timestamp));
+                                                             if (dataItem.Value.Value != null)
+                                                             {
+                                                                 tempDatas.Add(dataItem.Key, new ReceiverTempDataValue(dataItem.Value.Value, timestamp));
+                                                             }
                                                          }
+                                                         await ReceiveDataToMessageChannelAsync(Option.ProductLineName, tempDatas);
                                                      }
-                                                     await ReceiveDataToMessageChannelAsync(Option.ProductLineName, tempDatas);
                                                  });
                                              }
                                          }

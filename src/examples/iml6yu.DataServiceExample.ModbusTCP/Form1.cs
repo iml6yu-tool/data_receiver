@@ -2,6 +2,8 @@ using iml6yu.DataService.Core.Configs;
 using iml6yu.DataService.Modbus.Configs;
 using iml6yu.DataService.ModbusTCP;
 using iml6yu.DataService.ModbusTCP.Configs;
+using Microsoft.Extensions.Logging;
+using NLog.Extensions.Logging;
 using System.Configuration;
 using System.Data;
 using System.Windows.Forms;
@@ -13,10 +15,12 @@ namespace iml6yu.DataServiceExample.ModbusTCP
         DataServiceModbusTCP dataService;
         System.Threading.CancellationTokenSource CancellationTokenSource;
         DataTable dataTable;
+        ILoggerFactory? loggerFactory;
         public Form1()
         {
             InitializeComponent();
             this.Load += Form1_Load;
+            this.FormClosed += (s, e) => loggerFactory?.Dispose();
         }
 
         private void Form1_Load(object? sender, EventArgs e)
@@ -24,15 +28,24 @@ namespace iml6yu.DataServiceExample.ModbusTCP
             var optionFile = Path.Combine(AppContext.BaseDirectory, ConfigurationManager.AppSettings.Get("option"));
             if (!File.Exists(optionFile))
             {
-                MessageBox.Show($"ÎÄ¼ş{optionFile}²»´æÔÚ£¡µã»÷È·¶¨ÍÆ³ö³ÌĞò£¡", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show($"æ–‡ä»¶{optionFile}ä¸å­˜åœ¨ï¼ç‚¹å‡»ç¡®å®šæ¨å‡ºç¨‹åºï¼", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 Application.Exit();
                 return;
             }
             DataServiceModbusOptionTCP option =
               Newtonsoft.Json.JsonConvert.DeserializeObject<DataServiceModbusOptionTCP>(File.ReadAllText(optionFile));
-
+            NLog.SetupBuilderExtensions.LoadConfigurationFromFile(
+                NLog.LogManager.Setup(),
+                Path.Combine(AppContext.BaseDirectory, "nlog.config"));
+            loggerFactory = LoggerFactory.Create(builder =>
+            {
+                builder.ClearProviders();
+                builder.SetMinimumLevel(LogLevel.Trace);
+                builder.AddNLog();
+            });
+            ILogger logger = loggerFactory.CreateLogger<DataServiceModbusTCP>();
             dataService =
-                 new DataServiceModbusTCP(option);
+                 new DataServiceModbusTCP(option, logger);
 
             DrawDataGridView(option.Storages);
         }
@@ -69,16 +82,16 @@ namespace iml6yu.DataServiceExample.ModbusTCP
                     //}
                     //if (dataGridView1.InvokeRequired)
                     //{
-                    //    // Òì²½ÇĞ»»µ½UIÏß³Ì
+                    //    // å¼‚æ­¥åˆ‡æ¢åˆ°UIçº¿ç¨‹
                     //    dataGridView1.BeginInvoke(new Action(() =>
                     //    {
-                    //        //bindingSource1.DataSource = dataTable; // ¸üĞÂBindingSource
-                    //        dataGridView1.Refresh(); // ¿ÉÑ¡£ºÇ¿ÖÆË¢ĞÂ½çÃæ 
+                    //        //bindingSource1.DataSource = dataTable; // æ›´æ–°BindingSource
+                    //        dataGridView1.Refresh(); // å¯é€‰ï¼šå¼ºåˆ¶åˆ·æ–°ç•Œé¢ 
                     //    }));
                     //}
                     //else
                     //{
-                    //    bindingSource1.DataSource = dataTable; // ¸üĞÂBindingSource
+                    //    bindingSource1.DataSource = dataTable; // æ›´æ–°BindingSource
                     //    //dataGridView1.DataSource = dataTable;
                     //}
 
@@ -106,7 +119,7 @@ namespace iml6yu.DataServiceExample.ModbusTCP
         }
 
         /// <summary>
-        /// ¿ªÆô·şÎñ
+        /// å¼€å¯æœåŠ¡
         /// </summary>
         /// <param name="sender"></param>
         /// <param name="e"></param>
@@ -120,7 +133,7 @@ namespace iml6yu.DataServiceExample.ModbusTCP
         }
 
         /// <summary>
-        /// ¹Ø±Õ·şÎñ
+        /// å…³é—­æœåŠ¡
         /// </summary>
         /// <param name="sender"></param>
         /// <param name="e"></param>

@@ -8,15 +8,18 @@ namespace iml6yu.DataService.OpcUa
     {
         private Dictionary<string, List<DataServiceStorageDefaultObjectItem>> defaultNodes;
         private object nodeManagerLock = new object();
-
-        public DataServiceNodeManagerFactory(Dictionary<string, List<DataServiceStorageDefaultObjectItem>> baseNodes)
+        public StringCollection NamespacesUris => new string[] { "http://iml6yu-dataservice-server" };
+        public DataServiceNodeManager NodeManager { get; private set; }
+        public DataServiceNodeManagerFactory(Dictionary<string, List<DataServiceStorageDefaultObjectItem>> baseNodes, params string?[] namespacesUris)
         {
             this.defaultNodes = baseNodes;
+            foreach (var ns in namespacesUris)
+            {
+                if(string.IsNullOrEmpty(ns)) continue;
+                if (!NamespacesUris.Contains(ns))
+                    NamespacesUris.Add(ns);
+            }
         }
-
-        public StringCollection NamespacesUris => new string[] { "http://iml6yu-dataservice-server" };
-
-        public DataServiceNodeManager NodeManager { get; private set; }
         public INodeManager Create(IServerInternal server, ApplicationConfiguration configuration)
         {
             lock (nodeManagerLock)

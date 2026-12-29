@@ -24,6 +24,6 @@ namespace iml6yu.DataService.Core.Configs
         /// <summary>
         /// 奇偶变换
         /// </summary>
-        OddAndEven
+        OddOrEven
     }
 }

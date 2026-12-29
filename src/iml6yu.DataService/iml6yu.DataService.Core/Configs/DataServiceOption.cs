@@ -3,6 +3,10 @@
     public class DataServiceOption
     {
         /// <summary>
+        /// 是否记录数据报文
+        /// </summary>
+       public bool IsLogRecordData { get; set; }
+        /// <summary>
         /// 服务名称
         /// </summary>
         public string ServiceName { get; set; }

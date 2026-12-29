@@ -96,7 +96,7 @@ namespace iml6yu.DataService.Modbus
                         throw new Exception($"当前Slave(SlaveId:{slave.Id})服务不存在。");
                     switch (slave.Heart.HeartType)
                     {
-                        case HeartType.OddAndEven:
+                        case HeartType.OddOrEven:
                             Task.Run(async () =>
                             {
                                 await WriteHeartDataAsync(slaveService, writetype, startAddress, 1, TimeSpan.FromSeconds(slave.Heart.HeartInterval), v => (ushort)((v + 1) % 2));

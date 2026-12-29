@@ -60,22 +60,22 @@ namespace iml6yu.DataServiceExample.OpcUa
                                 ValueType =  TypeCode.Boolean,
                             },
                             new DataWriteContractItem(){
-                                Address = "ns=2;TestInt1",
+                                Address = "ns=2;s=TestInt1",
                                 Value=(new Random()).Next(0,100),
                                 ValueType =  TypeCode.Int32,
                             },
                             new DataWriteContractItem(){
-                                Address = "ns=2;TestInt2",
+                                Address = "ns=2;s=TestInt2",
                                 Value=(new Random()).Next(0,100),
                                 ValueType =  TypeCode.Int64,
                             },
                             new DataWriteContractItem(){
-                                Address = "ns=2;TestDouble1",
+                                Address = "ns=2;s=TestDouble1",
                                 Value=(new Random()).Next(0,100)/100d,
                                 ValueType = TypeCode.Double,
                             },
                             new DataWriteContractItem(){
-                                Address = "ns=2;TestFloat1",
+                                Address = "ns=2;s=TestFloat1",
                                 Value=(new Random()).Next(0,100)/100f,
                                 ValueType =  TypeCode.Single,
                             }

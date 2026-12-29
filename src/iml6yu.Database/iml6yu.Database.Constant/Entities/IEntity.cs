@@ -1,12 +1,10 @@
 ﻿using SqlSugar;
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 
 namespace iml6yu.Database.Constant.Entities
 {
+    /// <summary>
+    /// 实体接口
+    /// </summary>
     public interface IEntity
     {
         /// <summary>
@@ -19,6 +17,10 @@ namespace iml6yu.Database.Constant.Entities
         /// 创建时间
         /// </summary>
         DateTime CreateTime { get; set; }
+
+        /// <summary>
+        /// 更新时间
+        /// </summary>
         DateTime? UpdateTime { get; set; }
 
         /// <summary>

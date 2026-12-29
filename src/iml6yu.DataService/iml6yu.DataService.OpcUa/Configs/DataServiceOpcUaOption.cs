@@ -10,5 +10,6 @@
         /// 默认端口4840
         /// </summary>
         public int Port { get; set; } = 4840;
+        public string? Namespaces { get; set; }  
     }
 }

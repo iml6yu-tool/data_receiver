@@ -60,9 +60,10 @@ namespace iml6yu.DataService.OpcUa
 
             #region 处理心跳地址
             var allDefaultNodes = option.Storages.SelectMany(t => t.DefaultValues.ToList()).ToList();
-            var heartId = $"HeartByAutoCrate{DateTime.Now.ToString("yyyyMMddHHmmss")}";
+            var heartId = $"HeartByAutoCreate";
             foreach (var storage in option.Storages)
             {
+                //如果配置了心跳地址，则检查是否已经存在于默认节点中，如果不存在则自动创建一个心跳节点
                 if (storage.Heart != null && !string.IsNullOrEmpty(storage.Heart.HeartAddress))
                 {
                     //默认地址不包含心跳地址
@@ -71,17 +72,20 @@ namespace iml6yu.DataService.OpcUa
                         if (!nodeConfig.ContainsKey(heartId))
                             nodeConfig.Add(heartId, new List<DataServiceStorageDefaultObjectItem>());
 
-                        nodeConfig[heartId].Add(new DataServiceStorageDefaultObjectItem()
+                        if (!nodeConfig[heartId].Any(t => t.Address == storage.Heart.HeartAddress))
                         {
-                            Address = storage.Heart.HeartAddress,
-                            ValueType = storage.Heart.HeartType == HeartType.Time ? TypeCode.DateTime : TypeCode.Int32,
-                            DefaultValue = storage.Heart.HeartType == HeartType.Time ? DateTime.Now : 0
-                        });
+                            nodeConfig[heartId].Add(new DataServiceStorageDefaultObjectItem()
+                            {
+                                Address = storage.Heart.HeartAddress,
+                                ValueType = storage.Heart.HeartType == HeartType.Time ? TypeCode.DateTime : TypeCode.Int32,
+                                DefaultValue = storage.Heart.HeartType == HeartType.Time ? DateTime.Now : 0
+                            });
+                        }
                     }
                 }
             }
-            #endregion 
-            NodeManagerFactory = new DataServiceNodeManagerFactory(nodeConfig);
+            #endregion  
+            NodeManagerFactory = new DataServiceNodeManagerFactory(nodeConfig,option.Namespaces);
         }
         public void StartServicer(CancellationToken token)
         {
@@ -150,6 +154,11 @@ namespace iml6yu.DataService.OpcUa
 
         private StandardServer CreateServer(DataServiceOpcUaOption option)
         {
+            if (option.IsLogRecordData && Logger != null)
+            {
+                Utils.SetLogger(Logger);
+                Utils.SetLogLevel(LogLevel.Trace);
+            }
             OpcUaInstance = new ApplicationInstance();
             // 创建基础配置（替代加载外部XML文件）
             Opc.Ua.ApplicationConfiguration config = new Opc.Ua.ApplicationConfiguration
@@ -213,7 +222,7 @@ namespace iml6yu.DataService.OpcUa
             OpcUaInstance.ApplicationConfiguration = config;
 
 
-            OpcUaInstance.CheckApplicationInstanceCertificatesAsync(false,0).AsTask().Wait();
+            OpcUaInstance.CheckApplicationInstanceCertificatesAsync(false, 0).AsTask().Wait();
 
             //if (!cert)
             //{
@@ -240,7 +249,7 @@ namespace iml6yu.DataService.OpcUa
                 var ts = TimeSpan.FromMilliseconds(slave.Heart.HeartInterval);
                 switch (slave.Heart.HeartType)
                 {
-                    case Core.Configs.HeartType.OddAndEven:
+                    case Core.Configs.HeartType.OddOrEven:
                         Task.Run(async () => { await WriteHeartDataAsync(heartNode, 0, ts, v => ((v++) % 2)); });
                         break;
                     case Core.Configs.HeartType.Number:

@@ -20,7 +20,7 @@ namespace iml6yu.DataReceiverExample.ModbusRtu
             {
                 if (e.IsConntion)
                 {
-                    logger.LogInformation("Connected to deiver {0}",((DataReceiverModbusRTUOption)sender).ReceiverName);
+                    logger.LogInformation("Connected to deiver {0}", ((DataReceiverModbusRTUOption)sender).ReceiverName);
                 }
                 else
                 {
@@ -43,7 +43,7 @@ namespace iml6yu.DataReceiverExample.ModbusRtu
                 logger.LogInformation("Data changed: at {TagName} \r\n {Value}", DateTimeOffset.FromUnixTimeMilliseconds(e.Timestamp).ToString("yyyy-MM-dd HH:mm:ss.fff"),
                     JsonSerializer.Serialize(e.Datas));
             };
-            receiver.StartWorkAsync(cancellationToken);
+            _ = receiver.StartWorkAsync(cancellationToken);
             await base.StartAsync(cancellationToken);
         }
 

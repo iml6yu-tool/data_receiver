@@ -33,15 +33,15 @@ namespace iml6yu.DataReceive.Core
             get
             {
                 //客户端没有实例化，就是未实例化
-                if (DoTask == null )
+                if (DoTask == null)
                     return ReceiverState.Uninitialized;
 
                 //如果没有连接，会自动重连，所以属于准备中
                 if (!IsConnected && Client != null)
-                    return ReceiverState.Reading; 
+                    return ReceiverState.Reading;
                 if (DoTask.Status == TaskStatus.Created)
                     return ReceiverState.Ready;
-                
+
 
                 if (DoTask.Status == TaskStatus.WaitingForActivation)
                     return ReceiverState.Working;
@@ -68,6 +68,10 @@ namespace iml6yu.DataReceive.Core
         public string Name { get => Option.ReceiverName; }
         protected ILogger Logger { get; }
         protected Task DoTask;
+
+        private CancellationTokenSource innerCancellationTokenSource;
+        private object innerCancellationTokenSourceLock = new object();
+
         /// <summary>
         /// 配置的节点
         /// <list type="bullet">
@@ -158,8 +162,8 @@ namespace iml6yu.DataReceive.Core
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         };
 
-        private static readonly int maxMessageCount = 5000;
-        private static readonly int maxMessageWarningCount = (int)(maxMessageCount * 0.8);
+        private readonly int maxMessageCount = 5000;
+        private readonly int maxMessageWarningCount;
 
         #region event
         /// <summary>
@@ -201,6 +205,7 @@ namespace iml6yu.DataReceive.Core
 
         public DataReceiver(TOption option, ILogger logger, bool isAutoLoadNodeConfig = false, List<NodeItem> nodes = null)
         {
+            maxMessageWarningCount = (int)(maxMessageCount * 0.8);
             if (isAutoLoadNodeConfig && string.IsNullOrEmpty(option.NodeFile) && nodes == null)
                 throw new ArgumentException($"当自动加载Node配置时，option.NodeFile和nodes参数不可以同时时空\r\nen: When AutoConnect, 'option.NodeFile' and 'nodes' are not both null");
             iml6yu.Fingerprint.UseFingerprint();
@@ -238,6 +243,7 @@ namespace iml6yu.DataReceive.Core
 
         public DataReceiver(TOption option, ILogger logger, Func<string, Dictionary<string, ReceiverTempDataValue>> dataParse, bool isAutoLoadNodeConfig = false, List<NodeItem> nodes = null) : this(option, logger, isAutoLoadNodeConfig, nodes)
         {
+            maxMessageWarningCount = (int)(maxMessageCount * 0.8);
             SetDataParse(dataParse);
         }
 
@@ -362,24 +368,39 @@ namespace iml6yu.DataReceive.Core
 
         public Task StartWorkAsync(CancellationToken token)
         {
+            var cts = new CancellationTokenSource();
+            lock (innerCancellationTokenSourceLock)
+            {
+                if (innerCancellationTokenSource != null && !innerCancellationTokenSource.IsCancellationRequested)
+                {
+                    Logger.LogWarning("DataReceiver is already running.");
+                    return Task.CompletedTask;
+                }
+                innerCancellationTokenSource = cts;
+            }
+
             return Task.Run(async () =>
             {
                 try
                 {
-                    InitReceiveDatasAction(token);
+                    InitReceiveDatasAction(cts.Token);
                     //避免重复调用的时候出现多个检测的task
                     if (DoTask != null && DoTask.Status == TaskStatus.Running)
                         DoTask.Dispose();
-                    DoTask = WhileDoAsync(token);
-                    while (!token.IsCancellationRequested)
+                    DoTask = WhileDoAsync(cts.Token);
+                    while (!token.IsCancellationRequested && !cts.Token.IsCancellationRequested)
                     {
                         if (!VerifyConnect())
                         {
                             Logger.LogWarning($"{Option.ReceiverName}({Option.OriginHost}:{Option.OriginPort})正在尝试重连...");
                             await ConnectAsync();
                         }
-                        await Task.Delay(TimeSpan.FromMilliseconds(Option.ReConnectPeriod == 0 ? 30000 : Option.ReConnectPeriod), token);
+                        await Task.Delay(TimeSpan.FromMilliseconds(Option.ReConnectPeriod == 0 ? 30000 : Option.ReConnectPeriod), cts.Token);
                     }
+                }
+                catch (OperationCanceledException ocex) when (cts.Token.IsCancellationRequested)
+                {
+                    Logger.LogError($"系统线程正常退出！\r\n{ocex}");
                 }
                 catch (TaskCanceledException tcex)
                 {
@@ -388,15 +409,38 @@ namespace iml6yu.DataReceive.Core
                 catch (Exception ex)
                 {
                     this.Logger.LogError(ex.Message, ex);
-                    await Task.Delay(TimeSpan.FromSeconds(10));
-                    _ = StartWorkAsync(token);
+                    //await Task.Delay(TimeSpan.FromSeconds(10));
+                    //_ = StartWorkAsync(token);
+                }
+                finally
+                {
+                    cts.Cancel();
+                    lock (innerCancellationTokenSourceLock)
+                    {
+                        // 仅当字段仍指向本轮句柄时才清理，避免把后来启动的新一轮 CTS 释放掉
+                        if (ReferenceEquals(innerCancellationTokenSource, cts))
+                            innerCancellationTokenSource = null;
+                    }
                 }
             });
         }
 
         public async Task StopWorkAsync()
         {
-            DoTask?.Dispose();
+            CancellationTokenSource cts;
+            lock (innerCancellationTokenSourceLock)
+            {
+                cts = innerCancellationTokenSource;
+                if (cts == null)
+                    Logger.LogWarning("DataReceiver is not running.");
+                else
+                {
+                    if (!cts.IsCancellationRequested)
+                        cts.Cancel(); // Cancel 幂等，避免重复取消
+                    innerCancellationTokenSource = null;
+                }
+                DoTask = null; // 先摘掉本轮任务引用，再断开连接 
+            }
             await DisConnectAsync();
         }
 
@@ -842,13 +886,13 @@ namespace iml6yu.DataReceive.Core
 
         public virtual void Dispose()
         {
-            DisConnectAsync().Wait();
-
-            DoTask?.Dispose();
+            StopWorkAsync().Wait(); 
+            
             Subscribers?.Clear();
             MessageChannel.Writer.Complete();
-            CacheDataDic.Clear();
-            ConfigNodes.Clear();
+            // 未加载配置时缓存与节点字典可能为 null，释放时需容错，避免 Dispose 抛出空引用异常
+            CacheDataDic?.Clear();
+            ConfigNodes?.Clear();
         }
         /// <summary>
         /// 写入数据不进行验证，也不支持IsFlag 

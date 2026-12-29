@@ -3,6 +3,7 @@ using iml6yu.DataService.Modbus.Configs;
 using iml6yu.DataService.ModbusRTU.Configs;
 using Microsoft.Extensions.Logging;
 using NModbus;
+using NModbus.IO;
 using NModbus.Serial;
 using System.IO.Ports;
 
@@ -31,8 +32,17 @@ namespace iml6yu.DataService.ModbusRTU
                 serialPort.DataBits = option.DataBits.Value;
             if (option.StopBits != null)
                 serialPort.StopBits = option.StopBits.Value;
-
-            IModbusSlaveNetwork network = Factory.CreateRtuSlaveNetwork(serialPort);
+            IStreamResource streamResource = new SerialPortAdapter(serialPort);
+            IModbusSlaveNetwork network;
+            if (option.IsLogRecordData)
+            {
+                IModbusRtuTransport transport = Factory.CreateRtuTransport(streamResource);
+                network = Factory.CreateSlaveNetwork(new LoggingModbusRtuTransport(transport, Logger));
+            }
+            else
+            {
+                network = Factory.CreateRtuSlaveNetwork(streamResource);
+            }
             serialPort.Open();
 
             return network;
