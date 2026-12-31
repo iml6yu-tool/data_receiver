@@ -23,6 +23,7 @@
     <ProjectReference Include="..\..\iml6yu.DataReceive\iml6yu.DataReceive.Mqtt.Default\iml6yu.DataReceive.Mqtt.Default.csproj" />
     <ProjectReference Include="..\..\iml6yu.DataReceive\iml6yu.DataReceive.Mqtt.InPlant\iml6yu.DataReceive.Mqtt.InPlant.csproj" />
     <ProjectReference Include="..\..\iml6yu.DataReceive\iml6yu.DataReceive.OPCUA\iml6yu.DataReceive.OPCUA.csproj" />
+    <ProjectReference Include="..\..\iml6yu.DataService\iml6yu.DataService.OpcUa\iml6yu.DataService.OpcUa.csproj" />
     <ProjectReference Include="..\..\iml6yu.DataReceive\iml6yu.DataReceive.PLCSiemens\iml6yu.DataReceive.PLCSiemens.csproj" />
   </ItemGroup>
 

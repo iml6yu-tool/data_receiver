@@ -40,6 +40,44 @@ SOFTWARE.
     dataService?.StopServicer();
 ```
 
+## 用户认证配置
+
+服务端支持两种连接方式，通过 `AllowAnonymous` 和 `Users` 配置控制：
+
+- `AllowAnonymous = true`：任意客户端可直接匿名连接读取数据（默认值）。
+- `AllowAnonymous = false`：客户端必须填写 `Users` 中配置的用户名和密码才能连接；此时 `Users` 不能为空，否则启动时抛出配置校验异常。
+- `Users` 配置了账号后，服务端会同时开放用户名密码登录入口，可配合 `AllowAnonymous` 使用。
+- `AllowClientWrite = false` 时，所有点位降为只读（仅服务端内部可写），适合只向客户端提供数据读取的场景。
+- `EnableBasic256Sha256` 默认 `true`：在 `None` 端点之外额外开放 `Basic256Sha256` 的 `SignAndEncrypt` 和 `Sign` 端点，兼容默认使用加密连接的客户端（如 OPC UA Technology Sample）；客户端使用加密连接时需要在客户端信任服务端的自签名证书，或改选 `None` 端点。
+
+```jsonc
+// 方式一：允许任意用户匿名连接（同时也可用账号密码登录）
+"AllowAnonymous": true,
+"AllowClientWrite": true,
+"Users": [
+  { "UserName": "opcuser", "Password": "opc123456" }
+]
+
+// 方式二：必须填写用户账户密码
+"AllowAnonymous": false,
+"Users": [
+  { "UserName": "opcuser", "Password": "opc123456" }
+]
+```
+
+## 服务连接
+
+- 服务端不包含 LDS 注册/自动发现功能，客户端直接使用 `opc.tcp://<服务端IP>:<端口>` 连接，并可自定义发现（GetEndpoints）。
+- `IPAddress` 默认是 `localhost`，只监听回环地址，远端客户端无法连接。需要跨机访问时请改为 `0.0.0.0`（监听所有网卡，协议栈会按客户端访问的地址返回端点）或本机网卡 IP。
+- 修改 `IPAddress` / `ServiceName` 后，旧的自签名证书会因域名不匹配校验失败，服务端会自动删除自有证书存储中的旧证书并重新生成。
+- 排查连接失败时：确认服务端日志打印的“端点地址”与客户端填写的 IP、端口、安全模式一致；在服务端机器上执行 `netstat -ano | findstr <端口>` 确认端口监听在配置的 IP 上；跨机访问时检查 Windows 防火墙入站规则是否放行该端口。
+
+```jsonc
+// 允许远程访问：0.0.0.0 监听所有网卡，也可以填写本机网卡 IP
+"IPAddress": "0.0.0.0",
+"Port": 4840
+```
+
 ## 依赖
 ```xml
 	 <PackageReference Include="Microsoft.Extensions.Hosting" Version="8.0.1" />
@@ -119,7 +157,7 @@ SOFTWARE.
 - DataServiceOpcUaOption  (一个数据服务的配置)
 	+ 源码
 ```csharp
-  public class DataServiceOpcUaOption : Core.Configs.DataServiceOption<string>
+  public class DataServiceOpcUaOption : Core.Configs.DataServiceOption
     {
         /// <summary>
         /// 地址 默认localhost
@@ -129,6 +167,26 @@ SOFTWARE.
         /// 默认端口4840
         /// </summary>
         public int Port { get; set; } = 4840;
+        /// <summary>
+        /// 额外注册的命名空间
+        /// </summary>
+        public string? Namespaces { get; set; }
+        /// <summary>
+        /// 是否允许匿名连接，默认 true；false 时客户端必须使用 Users 中的账号密码
+        /// </summary>
+        public bool AllowAnonymous { get; set; } = true;
+        /// <summary>
+        /// 允许登录的用户名密码账号列表
+        /// </summary>
+        public List<OpcUaUserOption> Users { get; set; } = new List<OpcUaUserOption>();
+        /// <summary>
+        /// 是否允许客户端写入点位，默认 true；false 时点位只读
+        /// </summary>
+        public bool AllowClientWrite { get; set; } = true;
+        /// <summary>
+        /// 是否在 None 之外额外开放 Basic256Sha256（SignAndEncrypt/Sign）端点，默认 true
+        /// </summary>
+        public bool EnableBasic256Sha256 { get; set; } = true;
     }
 ``` 
  

@@ -17,53 +17,87 @@ namespace iml6yu.DataReceive.ModbusMasterRTU
     public class DataReceiverModbusRTU : DataReceiverModbus<DataReceiverModbusRTUOption>
     {
         private SerialPort serial;
-        public override bool IsConnected => serial != null && Client != null && serial.IsOpen;
+        //AutoConnect 与 StartWork 重连循环可能并发连接，串行化连接/断开避免同一客户端重复连接
+        private readonly SemaphoreSlim connectLock = new SemaphoreSlim(1, 1);
+        public override bool IsConnected
+        {
+            get
+            {
+                var localSerial = serial;
+                return localSerial != null && Client != null && localSerial.IsOpen;
+            }
+        }
         public DataReceiverModbusRTU(DataReceiverModbusRTUOption option, ILogger logger, bool isAutoLoadNodeConfig = false, List<NodeItem> nodes = null) : base(option, logger, isAutoLoadNodeConfig, nodes)
         {
 
         }
         public override async Task<MessageResult> ConnectAsync()
         {
-            if (IsConnected)
-                return MessageResult.Success();
-            else
+            await connectLock.WaitAsync();
+            try
             {
-                try
-                {
-                    if (!serial.IsOpen)
-                        serial.Open();
-                    OnConnectionEvent(this.Option, new ConnectArgs(true));
+                if (IsConnected)
                     return MessageResult.Success();
-
-                }
-                catch (Exception ex)
+                else
                 {
-                    OnConnectionEvent(this.Option, new ConnectArgs(false, ex.Message));
-                    await DisConnectAsync();
-                    CreateClient(Option);
-                    return MessageResult.Failed(ResultType.Failed, ex.Message, ex);
+                    try
+                    {
+                        //串口对象可能在 DisConnectAsync 中被释放，连接前先确保存在可用客户端
+                        if (serial == null || Client == null)
+                            CreateClient(Option);
+                        if (!serial.IsOpen)
+                            serial.Open();
+                        OnConnectionEvent(this.Option, new ConnectArgs(true));
+                        return MessageResult.Success();
+
+                    }
+                    catch (Exception ex)
+                    {
+                        OnConnectionEvent(this.Option, new ConnectArgs(false, ex.Message));
+                        DisConnectCore();
+                        CreateClient(Option);
+                        return MessageResult.Failed(ResultType.Failed, ex.Message, ex);
+                    }
                 }
+            }
+            finally
+            {
+                connectLock.Release();
             }
         }
 
         public override async Task<MessageResult> DisConnectAsync()
         {
-            return await Task.Run(() =>
+            await connectLock.WaitAsync();
+            try
             {
-                try
-                {
-                    if (serial?.IsOpen ?? false)
-                        serial?.Close();
-                    serial?.Dispose();
-                    Client.Dispose();
+                return await Task.Run(() => DisConnectCore());
+            }
+            finally
+            {
+                connectLock.Release();
+            }
+        }
 
-                    return MessageResult.Success();
-                }
-                catch (Exception ex)
-                {
-                    return MessageResult.Failed(ResultType.Failed, ex.Message, ex);
-                }
-            });
+        private MessageResult DisConnectCore()
+        {
+            try
+            {
+                var localSerial = serial;
+                var localClient = Client;
+                serial = null;
+                Client = null;
+                if (localSerial?.IsOpen ?? false)
+                    localSerial?.Close();
+                localSerial?.Dispose();
+                localClient?.Dispose();
+
+                return MessageResult.Success();
+            }
+            catch (Exception ex)
+            {
+                return MessageResult.Failed(ResultType.Failed, ex.Message, ex);
+            }
         }
 
         protected override IModbusMaster CreateClient(DataReceiverModbusRTUOption option)

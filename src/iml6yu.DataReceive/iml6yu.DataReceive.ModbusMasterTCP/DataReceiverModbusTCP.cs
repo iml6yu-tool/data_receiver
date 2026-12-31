@@ -15,7 +15,16 @@ namespace iml6yu.DataReceive.ModbusMasterTCP
     public class DataReceiverModbusTCP : DataReceiverModbus<DataReceiverModbusTCPOption>
     {
         private TcpClient tcp;
-        public override bool IsConnected => tcp != null && Client != null && tcp.Connected;
+        //AutoConnect 与 StartWork 重连循环可能并发连接，串行化连接/断开避免同一客户端重复连接
+        private readonly SemaphoreSlim connectLock = new SemaphoreSlim(1, 1);
+        public override bool IsConnected
+        {
+            get
+            {
+                var localTcp = tcp;
+                return localTcp != null && Client != null && localTcp.Connected;
+            }
+        }
 
         public DataReceiverModbusTCP(DataReceiverModbusTCPOption option, ILogger logger, bool isAutoLoadNodeConfig = false, List<NodeItem> nodes = null) : base(option, logger, isAutoLoadNodeConfig, nodes)
         {
@@ -23,45 +32,70 @@ namespace iml6yu.DataReceive.ModbusMasterTCP
 
         public override async Task<MessageResult> ConnectAsync()
         {
-            if (IsConnected)
-                return MessageResult.Success();
-            else
+            await connectLock.WaitAsync();
+            try
             {
-                try
-                {
-                    if (!tcp.Connected)
-                        await tcp.ConnectAsync(Option.OriginHost ?? "127.0.0.1", Option.OriginPort ?? 502);
-                    OnConnectionEvent(this.Option, new ConnectArgs(true));
+                if (IsConnected)
                     return MessageResult.Success();
-                }
-                catch (Exception ex)
+                else
                 {
-                    OnConnectionEvent(this.Option, new ConnectArgs(false, ex.Message));
-                    await DisConnectAsync();
-                    CreateClient(Option);
-                    return MessageResult.Failed(ResultType.Failed, ex.Message, ex);
+                    try
+                    {
+                        //连接客户端可能在 DisConnectAsync 中被释放，连接前先确保存在可用客户端
+                        if (tcp == null || Client == null)
+                            CreateClient(Option);
+                        if (!tcp.Connected)
+                            await tcp.ConnectAsync(Option.OriginHost ?? "127.0.0.1", Option.OriginPort ?? 502);
+                        OnConnectionEvent(this.Option, new ConnectArgs(true));
+                        return MessageResult.Success();
+                    }
+                    catch (Exception ex)
+                    {
+                        OnConnectionEvent(this.Option, new ConnectArgs(false, ex.Message));
+                        DisConnectCore();
+                        CreateClient(Option);
+                        return MessageResult.Failed(ResultType.Failed, ex.Message, ex);
+                    }
                 }
+            }
+            finally
+            {
+                connectLock.Release();
             }
         }
 
         public override async Task<MessageResult> DisConnectAsync()
         {
-            return await Task.Run(() =>
+            await connectLock.WaitAsync();
+            try
             {
-                try
-                {
-                    if (tcp?.Connected ?? false)
-                        tcp?.Close();
-                    tcp?.Dispose();
-                    Client.Dispose();
+                return await Task.Run(() => DisConnectCore());
+            }
+            finally
+            {
+                connectLock.Release();
+            }
+        }
 
-                    return MessageResult.Success();
-                }
-                catch (Exception ex)
-                {
-                    return MessageResult.Failed(ResultType.Failed, ex.Message, ex);
-                }
-            });
+        private MessageResult DisConnectCore()
+        {
+            try
+            {
+                var localTcp = tcp;
+                var localClient = Client;
+                tcp = null;
+                Client = null;
+                if (localTcp?.Connected ?? false)
+                    localTcp?.Close();
+                localTcp?.Dispose();
+                localClient?.Dispose();
+
+                return MessageResult.Success();
+            }
+            catch (Exception ex)
+            {
+                return MessageResult.Failed(ResultType.Failed, ex.Message, ex);
+            }
         }
 
         protected override IModbusMaster CreateClient(DataReceiverModbusTCPOption option)
